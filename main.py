@@ -47,13 +47,22 @@ class GuildMusicPlayer:
     
     async def add_link(self, url, ctx):
         message = await ctx.reply(f"Обрабатываю ... ")
-        
-        track = await asyncio.to_thread(lambda: asyncio.run(self.download_track(url)))
-        self.queue.append(track)
-        await message.edit(content=f"➕ Добавлено в очередь")
 
-        if not self.voice_client.is_playing() and not self.voice_client.is_paused():
-            await self.play_next(ctx)
+        with yt_dlp.YoutubeDL({"quiet": True, "ignoreerrors": True,}) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+            if "entries" in info:
+                count_added = await self.download_playlist(url, ctx)
+                await ctx.send(f"➕ Добавлено в очередь {count_added} треков.")
+            else:
+                track = await asyncio.to_thread(lambda: asyncio.run(self.download_track(url)))
+                if track is None:
+                    return
+                self.queue.append(track)
+                await message.edit(content=f"➕ Добавлено в очередь")
+
+                if not self.voice_client.is_playing() and not self.voice_client.is_paused():
+                    await self.play_next(ctx)
 
     async def download_playlist(self, playlist_url, ctx):
         ydl_opts = {"extract_flat": True, "quiet": True, "noprogress": True}
@@ -73,18 +82,19 @@ class GuildMusicPlayer:
         for entry in entries:
             # Берем ссылку на видео
             video_url = f"https://www.youtube.com/watch?v={entry['id']}"
-            track = self.download_track(video_url)
+            # track = self.download_track(video_url)
             try:
                 track = await asyncio.to_thread(lambda: asyncio.run(self.download_track(video_url)))
-                self.queue.append(track)
-                added_count += 1
+                if track:
+                    self.queue.append(track)
+                    added_count += 1
             except Exception as e:
                 print("Ошибка загрузки видео:", e)
             
             if not self.voice_client.is_playing() and not self.voice_client.is_paused():
                 await self.play_next(ctx)
 
-        return await added_count
+        return added_count
 
         
     async def download_track(self, url):
@@ -100,9 +110,13 @@ class GuildMusicPlayer:
             "quiet": True,
         }
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            file_path = ydl.prepare_filename(info)
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                file_path = ydl.prepare_filename(info)
+        except Exception as e:
+            print("YT-DLP ERROR:", e)
+            return None
 
         # file_path = os.path.join(CACHE_DIR, f"{file_id}.opus")
         return Track(info["title"], file_path)
@@ -208,7 +222,7 @@ async def leave(ctx):
 
 
 @bot.command()
-async def play(ctx, url):
+async def play(ctx, *urls):
     print('Play command')
     if ctx.author.voice is None:
         return await ctx.send("Ты должен быть в голосовом канале!")
@@ -218,7 +232,13 @@ async def play(ctx, url):
         players[guild_id] = GuildMusicPlayer(ctx.guild)
 
     await players[guild_id].join(ctx.author.voice.channel)
-    await players[guild_id].add_link(url, ctx)
+
+    added = 0
+    for url in urls:
+        await players[guild_id].add_link(url, ctx)
+        added += 1
+    await ctx.send(f"➕ Добавлено в очередь: **{added} треков**")
+
     
 @bot.command()
 async def pause(ctx):
